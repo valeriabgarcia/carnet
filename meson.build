@@ -6,6 +6,13 @@ project('carnet', 'c', 'cpp',
 
 add_project_arguments('-Wno-missing-field-initializers', language: 'cpp')
 
+windows = host_machine.system() == 'windows'
+if windows
+  add_project_arguments('-D_POSIX_THREAD_SAFE_FUNCTIONS', language: 'cpp') # localtime_r()
+  # std::print() needs its terminal support from here.
+  add_project_link_arguments('-lstdc++exp', language: 'cpp')
+endif
+
 toolkit = subproject('luciole')
 asset_install_dir = get_option('datadir') / 'carnet' / 'assets'
 subdir('assets/fonts')
@@ -23,26 +30,44 @@ core_lib = static_library('carnet-core', ['src/vault.cpp', 'src/markdown.cpp', '
 core_dep = declare_dependency(link_with: core_lib, include_directories: include_directories('src'),
   dependencies: core_deps)
 
+if windows
+  # Makes UTF-8 the character set of file names, and gives the program its icon.
+  rc = import('windows')
+  utf8_rc = rc.compile_resources('assets/windows/utf8.rc', depend_files: 'assets/windows/utf8.manifest')
+  carnet_sources = ['src/clipboard_win32.cpp', 'src/file_dialog_win32.cpp',
+    rc.compile_resources('assets/windows/carnet.rc',
+      depend_files: ['assets/windows/utf8.rc', 'assets/windows/utf8.manifest', 'assets/windows/carnet.ico'])]
+  carnet_deps = [meson.get_compiler('cpp').find_library('ole32'), meson.get_compiler('cpp').find_library('uuid')]
+else
+  utf8_rc = []
+  carnet_sources = ['src/clipboard.cpp', 'src/file_dialog.cpp']
+  carnet_deps = [dependency('libportal'), dependency('wayland-client')]
+endif
+
 carnet_exe = executable('carnet',
-  ['src/main.cpp', 'src/cli.cpp', 'src/clipboard.cpp', 'src/window.cpp', 'src/window_sidebar.cpp', 'src/window_notes.cpp',
+  carnet_sources + ['src/main.cpp', 'src/cli.cpp', 'src/window.cpp', 'src/window_sidebar.cpp', 'src/window_notes.cpp',
    'src/window_dialogs.cpp', 'src/window_panels.cpp', 'src/window_graph.cpp', 'src/window_format.cpp', 'src/window_cards.cpp',
    'src/reader_selection.cpp', 'src/table_view.cpp', 'src/window_pictures.cpp', 'src/window_find.cpp', 'src/picture_decoder.cpp'],
-  dependencies: [toolkit.get_variable('carnet_ui_dep'), core_dep, dependency('libportal'), dependency('wayland-client'), dependency('pangocairo'),
+  dependencies: [toolkit.get_variable('carnet_ui_dep'), core_dep, carnet_deps, dependency('pangocairo'),
                  dependency('gdk-pixbuf-2.0')],
+  win_subsystem: 'windows',
   install: true,
 )
 
-install_data('assets/' + app_id + '.desktop', install_dir: get_option('datadir') / 'applications')
-install_data('assets/' + app_id + '.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
+if not windows
+  install_data('assets/' + app_id + '.desktop', install_dir: get_option('datadir') / 'applications')
+  install_data('assets/' + app_id + '.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
+endif
 install_data('LICENSE', toolkit.get_variable('luciole_license'),
   rename: ['LICENSE', 'LICENSE.luciole'],
   install_dir: get_option('datadir') / 'licenses/carnet',
 )
 
-test('markdown', executable('markdown-test', 'tests/markdown.cpp', dependencies: [core_dep]))
-test('vault', executable('vault-test', 'tests/vault.cpp', dependencies: [core_dep]))
-test('table', executable('table-test', 'tests/table.cpp', dependencies: [core_dep]))
-test('find', executable('find-test', 'tests/find.cpp', dependencies: [core_dep]))
-test('attachments', executable('attachments-test', 'tests/attachments.cpp', dependencies: [core_dep]))
-test('cloud', executable('cloud-test', 'tests/cloud.cpp', dependencies: [core_dep]))
-test('cli', executable('cli-test', 'tests/cli.cpp', dependencies: [core_dep]), args: [carnet_exe])
+test('markdown', executable('markdown-test', ['tests/markdown.cpp', utf8_rc], dependencies: [core_dep]))
+test('vault', executable('vault-test', ['tests/vault.cpp', utf8_rc], dependencies: [core_dep]))
+test('table', executable('table-test', ['tests/table.cpp', utf8_rc], dependencies: [core_dep]))
+test('find', executable('find-test', ['tests/find.cpp', utf8_rc], dependencies: [core_dep]))
+test('attachments', executable('attachments-test', ['tests/attachments.cpp', utf8_rc], dependencies: [core_dep]))
+test('cloud', executable('cloud-test', ['tests/cloud.cpp', utf8_rc], dependencies: [core_dep]))
+test('cli', executable('cli-test', ['tests/cli.cpp', utf8_rc], dependencies: [core_dep]), args: [carnet_exe],
+  timeout: 300) # starts Carnet a dozen times, which virus scanners can make slow

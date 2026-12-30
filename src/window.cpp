@@ -14,10 +14,12 @@
 #include "ui/controls/input.h"
 #include "cursor-shape-v1-client-protocol.h"
 #include "wayland/wayland_connection.h"
+#ifdef _WIN32
+#include "win32/platform.h"
+#endif
 
 #include <glib.h>
 #include <json-glib/json-glib.h>
-#include <libportal/portal.h>
 
 #include <algorithm>
 #include <format>
@@ -77,8 +79,12 @@ Window::Window(WaylandConnection& connection, RenderContext& renderer, TextInput
   m_surface.setConfigureCallback([this](std::uint32_t, std::uint32_t) { m_surface.requestLayout(); });
   if (!m_surface.initialize(nullptr, {.width = 1180, .height = 760, .minWidth = 640, .minHeight = 420,
                                       .title = "Notes", .appId = CARNET_APP_ID})) {
-    throw std::runtime_error("could not create the Wayland window");
+    throw std::runtime_error("could not create the window");
   }
+#ifdef _WIN32
+  colorCaption();
+  m_captionPalette = paletteChanged().connect([this] { colorCaption(); });
+#endif
   m_input.setSceneRoot(m_root.get());
   m_input.setTextInputContext(m_surface.wlSurface(), &textInput);
   m_input.setCursorShapeCallback([this](std::uint32_t serial, std::uint32_t shape) {
@@ -119,11 +125,22 @@ Window::Window(WaylandConnection& connection, RenderContext& renderer, TextInput
   m_pollTimer.startRepeating(std::chrono::seconds(2), [this] { pollChanges(); });
 }
 
+#ifdef _WIN32
+// The title bar Windows draws takes the palette, so it reads as part of the window.
+void Window::colorCaption() {
+  const auto rgb = [](ColorRole role) {
+    return static_cast<std::uint32_t>(std::stoul(paletteHex(role).substr(1), nullptr, 16));
+  };
+  const auto surface = resolveColorSpec(colorSpecFromRole(ColorRole::Surface));
+  win32::setCaptionColor(m_surface.wlSurface(), rgb(ColorRole::Surface), rgb(ColorRole::OnSurface),
+                         0.299F * surface.r + 0.587F * surface.g + 0.114F * surface.b < 0.5F);
+}
+#endif
+
 Window::~Window() {
   saveNow();
   saveSettings();
   m_lifetime.reset();
-  g_clear_object(&m_portal);
   m_connection.setPointerEventCallback({});
   m_connection.setKeyboardEventCallback({});
   m_connection.setKeyboardFocusCallback({});
@@ -808,7 +825,7 @@ void Window::openVault(const fs::path& root) {
   m_cardColors.clear();
   m_cardLayouts.clear();
   m_cardOrder.clear();
-  if (JsonParser* parser = json_parser_new(); json_parser_load_from_file(parser, settingsFile().c_str(), nullptr)) {
+  if (JsonParser* parser = json_parser_new(); json_parser_load_from_file(parser, settingsFile().string().c_str(), nullptr)) {
     JsonNode* node = json_parser_get_root(parser);
     JsonObject* object = node && JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : nullptr;
     JsonObject* sessions = object && json_object_has_member(object, "sessions")
@@ -901,7 +918,7 @@ void Window::forgetVault(const std::string& root) {
   // Only the list and the saved tabs go; the folder and its notes stay where they are.
   std::erase(m_knownVaults, root);
   JsonParser* parser = json_parser_new();
-  if (json_parser_load_from_file(parser, settingsFile().c_str(), nullptr)) {
+  if (json_parser_load_from_file(parser, settingsFile().string().c_str(), nullptr)) {
     JsonNode* node = json_parser_get_root(parser);
     JsonObject* object = node && JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : nullptr;
     if (object && json_object_has_member(object, "sessions")) {
@@ -911,7 +928,7 @@ void Window::forgetVault(const std::string& root) {
       json_generator_set_root(generator, node);
       gsize length = 0;
       gchar* text = json_generator_to_data(generator, &length);
-      g_file_set_contents_full(settingsFile().c_str(), text, static_cast<gssize>(length),
+      g_file_set_contents_full(settingsFile().string().c_str(), text, static_cast<gssize>(length),
                                G_FILE_SET_CONTENTS_CONSISTENT, 0600, nullptr);
       g_free(text);
       g_object_unref(generator);
@@ -922,49 +939,21 @@ void Window::forgetVault(const std::string& root) {
 }
 
 void Window::chooseVault() {
-  if (!m_portal) {
-    GError* error = nullptr;
-    m_portal = xdp_portal_initable_new(&error);
-    if (!m_portal) {
-      showNotice(error ? error->message : "The desktop folder chooser is unavailable.", true);
-      g_clear_error(&error);
-      return;
-    }
+  const auto unavailable = m_fileDialog.open(
+      FileDialog::Kind::Folder, "Open Folder as Vault",
+      [this, lifetime = std::weak_ptr<int>(m_lifetime)](const std::vector<std::string>& paths) {
+        if (!lifetime.expired()) {
+          openVault(paths.front());
+        }
+      });
+  if (unavailable) {
+    showNotice(*unavailable, true);
   }
-  struct Selection {
-    Window* window;
-    std::weak_ptr<int> lifetime;
-  };
-  xdp_portal_open_file(
-      m_portal, nullptr, "Open Folder as Vault", nullptr, nullptr, nullptr, XDP_OPEN_FILE_FLAG_DIRECTORY, nullptr,
-      +[](GObject* portal, GAsyncResult* result, gpointer data) {
-        const std::unique_ptr<Selection> selection(static_cast<Selection*>(data));
-        GError* error = nullptr;
-        GVariant* response = xdp_portal_open_file_finish(XDP_PORTAL(portal), result, &error);
-        if (selection->lifetime.expired() || !response) {
-          g_clear_error(&error);
-          return;
-        }
-        GVariant* uris = g_variant_lookup_value(response, "uris", G_VARIANT_TYPE_STRING_ARRAY);
-        if (uris && g_variant_n_children(uris) > 0) {
-          const char* uri = nullptr;
-          g_variant_get_child(uris, 0, "&s", &uri);
-          if (char* path = g_filename_from_uri(uri, nullptr, nullptr)) {
-            selection->window->openVault(path);
-            g_free(path);
-          }
-        }
-        if (uris) {
-          g_variant_unref(uris);
-        }
-        g_variant_unref(response);
-      },
-      new Selection{this, m_lifetime});
 }
 
 void Window::loadSettings() {
   JsonParser* parser = json_parser_new();
-  if (json_parser_load_from_file(parser, settingsFile().c_str(), nullptr)) {
+  if (json_parser_load_from_file(parser, settingsFile().string().c_str(), nullptr)) {
     JsonNode* node = json_parser_get_root(parser);
     if (node && JSON_NODE_HOLDS_OBJECT(node)) {
       JsonObject* object = json_node_get_object(node);
@@ -1021,7 +1010,7 @@ void Window::saveSettings() const {
   // Keep the sessions of other vaults; replace this one's.
   JsonObject* sessions = json_object_new();
   JsonParser* parser = json_parser_new();
-  if (json_parser_load_from_file(parser, settingsFile().c_str(), nullptr)) {
+  if (json_parser_load_from_file(parser, settingsFile().string().c_str(), nullptr)) {
     JsonNode* node = json_parser_get_root(parser);
     JsonObject* object = node && JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : nullptr;
     if (object && json_object_has_member(object, "sessions")) {
@@ -1066,7 +1055,7 @@ void Window::saveSettings() const {
   }
   json_object_set_array_member(session, "cardOrder", cardOrder);
   json_object_set_boolean_member(session, "noteReading", m_noteMode == Mode::Read);
-  json_object_set_object_member(sessions, m_vault->root().c_str(), session);
+  json_object_set_object_member(sessions, m_vault->root().string().c_str(), session);
 
   JsonObject* object = json_object_new();
   json_object_set_boolean_member(object, "sidebar", m_sidebarOpen);
@@ -1108,8 +1097,8 @@ void Window::saveSettings() const {
   json_generator_set_root(generator, root);
   gsize length = 0;
   gchar* text = json_generator_to_data(generator, &length);
-  g_mkdir_with_parents(settingsFile().parent_path().c_str(), 0700);
-  g_file_set_contents_full(settingsFile().c_str(), text, static_cast<gssize>(length), G_FILE_SET_CONTENTS_CONSISTENT,
+  g_mkdir_with_parents(settingsFile().parent_path().string().c_str(), 0700);
+  g_file_set_contents_full(settingsFile().string().c_str(), text, static_cast<gssize>(length), G_FILE_SET_CONTENTS_CONSISTENT,
                            0600, nullptr);
   g_free(text);
   g_object_unref(generator);

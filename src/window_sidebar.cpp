@@ -207,7 +207,7 @@ void Window::refreshTree() {
                                                  kind == "canvas" ? "Canvas" : "Base"));
                         } else {
                           // Images, PDFs, ...: the desktop's default app.
-                          const auto uri = g_filename_to_uri(m_vault->absolute(path).c_str(), nullptr, nullptr);
+                          const auto uri = g_filename_to_uri(m_vault->absolute(path).string().c_str(), nullptr, nullptr);
                           g_app_info_launch_default_for_uri(uri, nullptr, nullptr);
                           g_free(uri);
                         }

@@ -35,6 +35,12 @@ public:
   bool hasPicture() const;
   void requestPicture(std::function<void(std::optional<Picture>)> callback);
   // Pictures and files dropped on the window, with the drop's surface position.
+#ifdef _WIN32
+  void setOnDrop(std::function<void(Picture, float x, float y)> callback);
+
+private:
+  WaylandConnection& m_connection;
+#else
   void setOnDrop(std::function<void(Picture, float x, float y)> callback) { m_onDrop = std::move(callback); }
 
 private:
@@ -57,6 +63,7 @@ private:
   float m_dragX = 0.0F;
   float m_dragY = 0.0F;
   std::function<void(Picture, float, float)> m_onDrop;
+#endif
 };
 
 } // namespace carnet

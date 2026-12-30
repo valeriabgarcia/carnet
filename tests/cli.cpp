@@ -24,7 +24,7 @@ int main(int argc, char* argv[]) {
   g_free(dir);
   const auto root = scratch / "vault";
   fs::create_directories(root);
-  g_setenv("XDG_STATE_HOME", (scratch / "state").c_str(), TRUE);
+  g_setenv("XDG_STATE_HOME", (scratch / "state").string().c_str(), TRUE);
   carnet::Vault vault(root);
   vault.write("Other/Target.md", "a target\n");
   vault.write("Other/Source.md", "see [[Target|alias]] and ![[image.png]]\n#work and #working\n"
@@ -62,10 +62,17 @@ int main(int argc, char* argv[]) {
   check(result.status == 0 && vault.exists("Quick Notes.md"), "capture creates quick note");
   result = run({"capture", "--vault", path, "--note", "../escape", "bad"});
   check(result.status != 0 && !fs::exists(scratch / "escape.md"), "capture cannot escape vault");
-  fs::create_symlink(scratch / "outside.md", root / "shortcut.md");
-  result = run({"capture", "--vault", path, "--note", "shortcut", "bad"});
-  check(result.status != 0 && !fs::exists(scratch / "outside.md"), "capture refuses symlinks");
-  fs::remove(root / "shortcut.md");
+  // Windows lets only administrators and developers make symlinks.
+  std::error_code linkError;
+  fs::create_symlink(scratch / "outside.md", root / "shortcut.md", linkError);
+  if (!linkError) {
+    result = run({"capture", "--vault", path, "--note", "shortcut", "bad"});
+    check(result.status != 0 && !fs::exists(scratch / "outside.md"), "capture refuses symlinks");
+    fs::remove(root / "shortcut.md");
+  }
+#ifndef _WIN32
+  check(!linkError, "symlink made");
+#endif
 
   result = run({"search", "--vault", path, "#work"});
   check(result.status == 0 && result.out == "Other/Source.md:2: #work and #working\n", "tag search line");
@@ -87,7 +94,7 @@ int main(int argc, char* argv[]) {
   check(result.status != 0 && result.err.find("specify --vault") != std::string::npos, "no default vault");
   fs::create_directories(scratch / "state/carnet");
   const auto settings = scratch / "state/carnet/settings.json";
-  g_file_set_contents(settings.c_str(), (std::string("{\"vaults\":[\"") + path + "\"]}").c_str(), -1, nullptr);
+  g_file_set_contents(settings.string().c_str(), (std::string("{\"vaults\":[\"") + root.generic_string() + "\"]}").c_str(), -1, nullptr);
   result = run({"search", "first item"});
   check(result.status == 0 && result.out.find("Other/Target.md:2:") != std::string::npos, "last vault setting");
   fs::remove_all(scratch);

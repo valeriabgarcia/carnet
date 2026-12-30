@@ -2,6 +2,7 @@
 
 #include "core/timer_manager.h"
 #include "attachments.h"
+#include "file_dialog.h"
 #include "find.h"
 #include "markdown.h"
 #include "reader_selection.h"
@@ -40,7 +41,6 @@ class ScrollView;
 class TextInputService;
 struct KeyboardEvent;
 struct PointerEvent;
-typedef struct _XdpPortal XdpPortal;
 
 namespace carnet {
 
@@ -286,7 +286,11 @@ private:
   ToplevelSurface m_surface;
   InputDispatcher m_input;
   std::shared_ptr<int> m_lifetime = std::make_shared<int>(0);
-  XdpPortal* m_portal = nullptr;
+  FileDialog m_fileDialog;
+#ifdef _WIN32
+  void colorCaption();
+  Signal<>::ScopedConnection m_captionPalette;
+#endif
 
   std::unique_ptr<Vault> m_vault;
   std::vector<std::string> m_knownVaults; // opened in Carnet, besides Obsidian's list

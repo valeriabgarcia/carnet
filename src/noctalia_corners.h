@@ -54,8 +54,8 @@ private:
     }
     stopWatching();
     m_watchedEntry = entry;
-    m_entry.reset(g_file_new_for_path(entry.c_str()));
-    m_directory.reset(g_file_new_for_path(directory.c_str()));
+    m_entry.reset(g_file_new_for_path(entry.string().c_str()));
+    m_directory.reset(g_file_new_for_path(directory.string().c_str()));
     m_monitor.reset(g_file_monitor_directory(m_directory.get(), G_FILE_MONITOR_WATCH_MOVES, nullptr, nullptr));
     if (m_monitor) {
       g_signal_connect(m_monitor.get(), "changed", G_CALLBACK(+[](

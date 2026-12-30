@@ -1,5 +1,8 @@
 # Carnet
 
+> This is a copy of [CommanderSouza/carnet](https://github.com/CommanderSouza/carnet), the original project, with
+> native Windows support added. See [Windows](#windows) to build it there; on Linux it works as before.
+
 Carnet is a native Wayland notes app for the Noctalia desktop, laid out like Obsidian and
 working on the same vaults. A *carnet* is a notebook. The icon is a gold notebook with a ribbon
 bookmark on an indigo disc, alongside Lucarne, Lueur, Veilleuse, Rossignol, Clarté, Sillage,
@@ -35,8 +38,8 @@ the same vault works in Obsidian on a phone and in Carnet here:
   are not fetched; their address shows as a link.
 - Bookmarks are read from and written to `.obsidian/bookmarks.json`, groups included.
 - Deleted notes go to the vault's `.trash` folder, as with Obsidian's own trash.
-- Carnet's own state (open tabs, sidebar) lives in `~/.local/state/carnet/settings.json`,
-  never inside the vault.
+- Carnet's own state (open tabs, sidebar) lives in `~/.local/state/carnet/settings.json`
+  (`%LOCALAPPDATA%\carnet\settings.json` on Windows), never inside the vault.
 
 ## The window
 
@@ -176,11 +179,41 @@ meson test -C build --print-errorlogs
 ./build/carnet --vault ~/some/vault
 ```
 
+### Windows
+
+Carnet also runs natively on 64-bit Windows, with the same features. It needs Windows 10 version 1903 or later and has
+been tested on Windows 11. It is built with [MSYS2](https://www.msys2.org). In its **UCRT64** terminal:
+
+```sh
+P=mingw-w64-ucrt-x86_64
+pacman -S --needed patch $P-{gcc,meson,ninja,pkgconf,angleproject,stb,tomlplusplus,nlohmann-json,json-glib,gdk-pixbuf2,librsvg,webp-pixbuf-loader,pango,cairo,fontconfig,freetype,harfbuzz,glib2}
+meson setup build
+meson compile -C build
+meson test -C build --print-errorlogs
+python packaging/windows/bundle.py build dist/Carnet
+```
+
+The last command makes a folder with Carnet and every library it needs. It works on computers without MSYS2: copy
+it anywhere and open `bin\carnet.exe`.
+
+- Settings are in `%LOCALAPPDATA%\carnet\settings.json`, and the first vault is `Notes` in your user folder.
+- `carnet.exe` is a windowed program, so a terminal does not wait for the commands under [CLI](#cli). In
+  PowerShell, pipe them to see the output in order: `carnet search "#work" | Out-Host`.
+- Notes keep plain line feeds, as on Linux and in Obsidian.
+- Not tested yet: input methods (Chinese, Japanese, Korean), pasted and dropped pictures, and moving the window between
+  screens with different scaling.
+
+The toolkit draws through ANGLE (OpenGL ES on Direct3D). Its Windows support is in
+`subprojects/packagefiles/luciole/lib/win32`, which implements the few Wayland and xkbcommon calls the toolkit makes.
+
 ## License
 
 Carnet is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE). Code from other projects keeps its original license; see Credits.
 
 ## Credits
+
+Carnet was made by CommanderSouza: [github.com/CommanderSouza/carnet](https://github.com/CommanderSouza/carnet). This
+copy starts from its version 0.9.20 and adds the Windows version.
 
 Thanks to these open source projects:
 

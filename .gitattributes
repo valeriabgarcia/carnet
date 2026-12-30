@@ -1,0 +1,2 @@
+# Meson applies the toolkit patches byte for byte, so a Windows checkout must keep LF.
+* text=auto eol=lf

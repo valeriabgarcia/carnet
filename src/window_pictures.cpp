@@ -12,7 +12,6 @@
 #include "ui/controls/scroll_view.h"
 
 #include <glib.h>
-#include <libportal/portal.h>
 #include <xkbcommon/xkbcommon.h>
 
 #include <algorithm>
@@ -379,54 +378,17 @@ void Window::chooseImage(std::optional<std::size_t> afterBlock) {
   if (tab().path.empty() || specialTab(tab().path) || tableFormat()) {
     return;
   }
-  if (!m_portal) {
-    GError* error = nullptr;
-    m_portal = xdp_portal_initable_new(&error);
-    if (!m_portal) {
-      showNotice(error ? error->message : "The desktop file chooser is unavailable.", true);
-      g_clear_error(&error);
-      return;
-    }
-  }
-  struct Selection {
-    Window* window;
-    std::weak_ptr<int> lifetime;
-    std::string path;
-    std::optional<std::size_t> afterBlock;
-  };
-  GVariant* filters = g_variant_new_parsed(
-      "[('Pictures', [(uint32 1, 'image/png'), (uint32 1, 'image/jpeg'), (uint32 1, 'image/gif'),"
-      " (uint32 1, 'image/webp'), (uint32 1, 'image/bmp'), (uint32 1, 'image/svg+xml'), (uint32 1, 'image/avif')])]");
-  xdp_portal_open_file(
-      m_portal, nullptr, "Insert Picture", filters, nullptr, nullptr, XDP_OPEN_FILE_FLAG_MULTIPLE, nullptr,
-      +[](GObject* portal, GAsyncResult* result, gpointer data) {
-        const std::unique_ptr<Selection> selection(static_cast<Selection*>(data));
-        GError* error = nullptr;
-        GVariant* response = xdp_portal_open_file_finish(XDP_PORTAL(portal), result, &error);
-        g_clear_error(&error);
-        if (selection->lifetime.expired() || !response) {
-          return;
-        }
-        Picture picture;
-        if (GVariant* uris = g_variant_lookup_value(response, "uris", G_VARIANT_TYPE_STRING_ARRAY)) {
-          for (gsize i = 0; i < g_variant_n_children(uris); ++i) {
-            const char* uri = nullptr;
-            g_variant_get_child(uris, i, "&s", &uri);
-            if (char* file = g_filename_from_uri(uri, nullptr, nullptr)) {
-              picture.files.emplace_back(file);
-              g_free(file);
-            }
-          }
-          g_variant_unref(uris);
-        }
-        g_variant_unref(response);
-        auto* window = selection->window;
+  const auto unavailable = m_fileDialog.open(
+      FileDialog::Kind::Pictures, "Insert Picture",
+      [this, lifetime = std::weak_ptr<int>(m_lifetime), path = tab().path, afterBlock](std::vector<std::string> files) {
         // Only into the note it was asked for: the user may have moved on meanwhile.
-        if (!picture.files.empty() && window->tab().path == selection->path) {
-          window->insertPictures(picture, selection->afterBlock);
+        if (!lifetime.expired() && tab().path == path) {
+          insertPictures(Picture{.bytes = {}, .files = std::move(files)}, afterBlock);
         }
-      },
-      new Selection{this, m_lifetime, tab().path, afterBlock});
+      });
+  if (unavailable) {
+    showNotice(*unavailable, true);
+  }
 }
 
 void Window::pictureDropped(Picture picture, float x, float y) {

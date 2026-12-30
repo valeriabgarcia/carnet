@@ -1,5 +1,6 @@
 #include "cli.h"
 
+#include "print_message.h"
 #include "vault.h"
 
 #include <glib.h>
@@ -24,7 +25,7 @@ fs::path lastVault() {
   const auto settings = fs::path(g_get_user_state_dir()) / "carnet/settings.json";
   JsonParser* parser = json_parser_new();
   fs::path result;
-  if (json_parser_load_from_file(parser, settings.c_str(), nullptr)) {
+  if (json_parser_load_from_file(parser, settings.string().c_str(), nullptr)) {
     JsonNode* node = json_parser_get_root(parser);
     if (node && JSON_NODE_HOLDS_OBJECT(node)) {
       JsonObject* object = json_node_get_object(node);
@@ -126,7 +127,7 @@ bool tagHit(std::string_view line, std::string_view query) {
 }
 
 void usage() {
-  std::println(stderr, "Usage: carnet capture [--vault PATH] [--note NAME] TEXT\n"
+  printMessage(stderr, "Usage: carnet capture [--vault PATH] [--note NAME] TEXT\n"
                        "       carnet search [--vault PATH] QUERY\n"
                        "       carnet backlinks [--vault PATH] NOTE\n"
                        "       carnet check-links [--vault PATH]");
@@ -183,7 +184,7 @@ int runCli(int argc, char* argv[]) {
       }
       content += std::format("- [{}] {}\n", timestamp(), argument);
       vault.write(path, content);
-      std::println("{}", path);
+      printMessage(stdout, "{}", path); // the text is saved, whether or not this can be read
     } else if (command == "search") {
       for (const auto& hit : vault.search(argument, std::numeric_limits<std::size_t>::max())) {
         if (hit.line > 0 && (!argument.starts_with('#') || tagHit(hit.text, argument))) {
@@ -207,7 +208,7 @@ int runCli(int argc, char* argv[]) {
     }
     return 0;
   } catch (const std::exception& error) {
-    std::println(stderr, "carnet: {}", error.what());
+    printMessage(stderr, "carnet: {}", error.what());
     return 1;
   }
 }

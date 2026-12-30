@@ -36,6 +36,12 @@ bool hidden(const fs::path& name) {
   return text.empty() || text.front() == '.';
 }
 
+// Whether both names are one file on a disk that ignores case.
+bool sameNameInOtherCase(const fs::path& a, const fs::path& b) {
+  std::error_code error;
+  return lower(a.filename().string()) == lower(b.filename().string()) && fs::equivalent(a, b, error);
+}
+
 std::string relPath(const fs::path& root, const fs::path& path) {
   return fs::relative(path, root).generic_string();
 }
@@ -74,7 +80,7 @@ std::vector<LinkTarget> linkTargets(std::string_view text) {
 JsonNode* readJson(const fs::path& path) {
   JsonParser* parser = json_parser_new();
   JsonNode* root = nullptr;
-  if (json_parser_load_from_file(parser, path.c_str(), nullptr)) {
+  if (json_parser_load_from_file(parser, path.string().c_str(), nullptr)) {
     if (JsonNode* node = json_parser_get_root(parser)) {
       root = json_node_copy(node);
     }
@@ -184,7 +190,7 @@ std::uint64_t Vault::fingerprint() const {
       }
       continue;
     }
-    mix(std::hash<std::string>{}(it->path().native()));
+    mix(std::hash<std::string>{}(it->path().string()));
     if (it->is_regular_file(error)) {
       mix(static_cast<std::uint64_t>(it->file_size(error)));
       mix(static_cast<std::uint64_t>(it->last_write_time(error).time_since_epoch().count()));
@@ -206,7 +212,7 @@ std::string Vault::read(std::string_view path) const {
   gchar* contents = nullptr;
   gsize length = 0;
   GError* error = nullptr;
-  if (!g_file_get_contents(absolute(path).c_str(), &contents, &length, &error)) {
+  if (!g_file_get_contents(absolute(path).string().c_str(), &contents, &length, &error)) {
     std::string message = error ? error->message : "could not read the note";
     g_clear_error(&error);
     throw std::runtime_error(message);
@@ -221,7 +227,7 @@ void Vault::write(std::string_view path, std::string_view text) const {
   std::error_code ignored;
   fs::create_directories(file.parent_path(), ignored);
   GError* error = nullptr;
-  if (!g_file_set_contents_full(file.c_str(), text.data(), static_cast<gssize>(text.size()),
+  if (!g_file_set_contents_full(file.string().c_str(), text.data(), static_cast<gssize>(text.size()),
                                 G_FILE_SET_CONTENTS_CONSISTENT, 0644, &error)) {
     std::string message = error ? error->message : "could not save the note";
     g_clear_error(&error);
@@ -261,13 +267,20 @@ std::string Vault::rename(std::string_view path, std::string_view newName) const
   if (newName.empty() || newName.find('/') != std::string_view::npos || newName.front() == '.') {
     throw std::runtime_error("That name cannot be used.");
   }
+#ifdef _WIN32
+  // A colon would write into a hidden stream of another file, and Windows drops trailing dots and spaces.
+  if (newName.find_first_of("\\:*?\"<>|") != std::string_view::npos || newName.back() == '.' || newName.back() == ' ') {
+    throw std::runtime_error("Windows does not allow that name.");
+  }
+#endif
   const auto from = absolute(path);
   const bool note = !fs::is_directory(from) && from.extension() == ".md";
   const auto to = from.parent_path() / (std::string(newName) + (note ? ".md" : ""));
   if (to == from) {
     return std::string(path);
   }
-  if (fs::exists(to)) {
+  // The same file under another case, on a case-insensitive disk, is free to take.
+  if (fs::exists(to) && !sameNameInOtherCase(from, to)) {
     throw std::runtime_error("Something with that name already exists here.");
   }
   fs::rename(from, to);

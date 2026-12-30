@@ -7,7 +7,7 @@ carnet_ui_dep = declare_dependency(
   dependencies: [noctalia_ui_dep, dependency('tomlplusplus', version: '>=3.4')],
   include_directories: include_directories('src'),
   sources: files(
-    'src/app/main_loop.cpp',
+    host_machine.system() == 'windows' ? 'src/app/main_loop_win32.cpp' : 'src/app/main_loop.cpp',
     'src/app/palette_watcher.cpp',
     'src/event_loop/glib_poll_source.cpp',
     'src/fs/directory_watch.cpp',

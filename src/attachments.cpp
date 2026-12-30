@@ -74,7 +74,7 @@ Settings readSettings(const Vault& vault) {
   Settings settings;
   JsonParser* parser = json_parser_new();
   const auto path = vault.absolute(".obsidian/app.json");
-  if (json_parser_load_from_file(parser, path.c_str(), nullptr)) {
+  if (json_parser_load_from_file(parser, path.string().c_str(), nullptr)) {
     if (JsonNode* root = json_parser_get_root(parser); root && JSON_NODE_HOLDS_OBJECT(root)) {
       JsonObject* object = json_node_get_object(root);
       // Only an explicit setting moves pictures out of Images, an explicit "/" (top level) included.

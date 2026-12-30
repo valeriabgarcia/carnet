@@ -1,0 +1,396 @@
+diff --git a/lib/core/files/resource_paths.cpp b/lib/core/files/resource_paths.cpp
+index 972187c..c8537cc 100644
+--- a/lib/core/files/resource_paths.cpp
++++ b/lib/core/files/resource_paths.cpp
+@@ -11,10 +11,15 @@
+ #include <stdexcept>
+ #include <string>
+ #include <system_error>
+-#include <unistd.h>
+ #include <utility>
+ #include <vector>
+ 
++#ifdef _WIN32
++#include "win32/windows_headers.h"
++#else
++#include <unistd.h>
++#endif
++
+ namespace paths {
+ 
+   namespace {
+@@ -42,6 +47,14 @@ namespace paths {
+     }
+ 
+     std::optional<std::filesystem::path> executablePath() {
++#ifdef _WIN32
++      std::array<wchar_t, 32768> buffer{};
++      const DWORD count = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
++      if (count == 0 || count >= buffer.size()) {
++        return std::nullopt;
++      }
++      return std::filesystem::path(buffer.data());
++#else
+       std::array<char, 4096> buffer{};
+       const ssize_t count = ::readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
+       if (count <= 0 || static_cast<std::size_t>(count) >= buffer.size() - 1) {
+@@ -50,6 +63,7 @@ namespace paths {
+ 
+       buffer[static_cast<std::size_t>(count)] = '\0';
+       return std::filesystem::path(buffer.data());
++#endif
+     }
+ 
+     void appendUnique(std::vector<std::filesystem::path>& candidates, const std::filesystem::path& candidate) {
+diff --git a/lib/core/log.cpp b/lib/core/log.cpp
+index acb2680..1e5aa3f 100644
+--- a/lib/core/log.cpp
++++ b/lib/core/log.cpp
+@@ -222,7 +222,11 @@ namespace {
+     }
+ 
+     // "e" sets O_CLOEXEC so the log stays out of every process the shell spawns.
++#ifdef _WIN32
++    gLogFile = std::fopen(gLogPath.c_str(), "a");
++#else
+     gLogFile = std::fopen(gLogPath.c_str(), "ae");
++#endif
+     gLogSizeBytes = gLogFile == nullptr ? 0 : currentLogFileSizeUnlocked();
+     gBufferedFileLogLines = 0;
+     gLastFileFlushAt = std::chrono::steady_clock::now();
+diff --git a/lib/meson.build b/lib/meson.build
+index d156bda..31d8e93 100644
+--- a/lib/meson.build
++++ b/lib/meson.build
+@@ -25,8 +25,13 @@
+ # subdir shares the consumer's variable namespace.
+ 
+ _noctalia_ui_cc = meson.get_compiler('c')
++_noctalia_ui_windows = host_machine.system() == 'windows'
+ 
+ # ── Dependencies ──────────────────────────────────────────────────────────────
++if _noctalia_ui_windows
++  _noctalia_ui_egl_dep = dependency('angleproject')
++  _noctalia_ui_gles2_dep = _noctalia_ui_egl_dep
++else
+ _noctalia_ui_egl_dep = dependency('egl', required: false)
+ if not _noctalia_ui_egl_dep.found()
+   _noctalia_ui_egl_dep = dependency('wayland-egl', required: false)
+@@ -38,16 +43,15 @@ _noctalia_ui_gles2_dep = dependency('glesv2', required: false)
+ if not _noctalia_ui_gles2_dep.found()
+   _noctalia_ui_gles2_dep = dependency('epoxy')
+ endif
++endif
+ 
+ if not _noctalia_ui_cc.has_header('stb/stb_image_resize2.h')
+   error('noctalia-ui: stb/stb_image_resize2.h not found')
+ endif
+ 
+ _noctalia_ui_system_dependencies = [
+-  dependency('wayland-client'),
+   _noctalia_ui_egl_dep,
+   _noctalia_ui_gles2_dep,
+-  dependency('wayland-egl'),
+   dependency('freetype2'),
+   dependency('fontconfig'),
+   dependency('cairo'),
+@@ -56,11 +60,22 @@ _noctalia_ui_system_dependencies = [
+   dependency('pangocairo'),
+   dependency('pangoft2'),
+   dependency('harfbuzz'),
+-  dependency('xkbcommon'),
+   dependency('glib-2.0'),
+   dependency('gio-2.0'),
+   dependency('nlohmann_json'),
+ ]
++if _noctalia_ui_windows
++  # win32/ implements the few Wayland and xkbcommon calls the library makes.
++  foreach _noctalia_ui_l : ['dwmapi', 'gdi32', 'imm32', 'shell32', 'user32']
++    _noctalia_ui_system_dependencies += _noctalia_ui_cc.find_library(_noctalia_ui_l)
++  endforeach
++else
++  _noctalia_ui_system_dependencies += [
++    dependency('wayland-client'),
++    dependency('wayland-egl'),
++    dependency('xkbcommon'),
++  ]
++endif
+ 
+ # ── Compile arguments ─────────────────────────────────────────────────────────
+ _noctalia_ui_cpp_args = [
+@@ -69,15 +84,18 @@ _noctalia_ui_cpp_args = [
+   '-DNOCTALIA_UI_INSTALL_PREFIX="' + get_option('prefix') + '"',
+   '-DNOCTALIA_UI_INSTALL_DATADIR="' + get_option('datadir') + '"',
+ ]
++if _noctalia_ui_windows
++  _noctalia_ui_cpp_args += '-D_POSIX_THREAD_SAFE_FUNCTIONS' # localtime_r()
++endif
+ 
+ # ── Wayland protocols bound by the library ────────────────────────────────────
+-_noctalia_ui_wayland_scanner = find_program('wayland-scanner')
+-_noctalia_ui_protos_dir = dependency('wayland-protocols').get_variable('pkgdatadir')
+-
+ _noctalia_ui_protocol_sources = []
+ noctalia_ui_protocol_headers = []
+-
+-foreach _noctalia_ui_p : [
++_noctalia_ui_protocols = []
++if not _noctalia_ui_windows
++_noctalia_ui_wayland_scanner = find_program('wayland-scanner')
++_noctalia_ui_protos_dir = dependency('wayland-protocols').get_variable('pkgdatadir')
++_noctalia_ui_protocols = [
+   ['xdg-output-unstable-v1',
+     _noctalia_ui_protos_dir / 'unstable/xdg-output/xdg-output-unstable-v1.xml'],
+   ['xdg-shell',
+@@ -91,6 +109,9 @@ foreach _noctalia_ui_p : [
+   ['text-input-unstable-v3', files('protocols/text-input-unstable-v3.xml')],
+   ['cursor-shape-v1', files('protocols/cursor-shape-v1.xml')],
+ ]
++endif
++
++foreach _noctalia_ui_p : _noctalia_ui_protocols
+   _noctalia_ui_h = custom_target(_noctalia_ui_p[0] + '-client-header',
+     input:   _noctalia_ui_p[1],
+     output:  _noctalia_ui_p[0] + '-client-protocol.h',
+@@ -109,14 +130,10 @@ endforeach
+ # ── Core library ──────────────────────────────────────────────────────────────
+ _noctalia_ui_sources = files(
+   'core/application_identity.cpp',
+-  'core/deferred_call.cpp',
+-  'core/files/file_watcher.cpp',
+   'core/files/resource_paths.cpp',
+-  'core/inotify/inotify.cpp',
+   'core/input/key_chord.cpp',
+   'core/input/keybind_matcher.cpp',
+   'core/log.cpp',
+-  'core/process/process_fds.cpp',
+   'core/timer_manager.cpp',
+   'core/ui_phase.cpp',
+   'core/ui_strings.cpp',
+@@ -166,7 +183,6 @@ _noctalia_ui_sources = files(
+   'ui/controls/collapsible.cpp',
+   'ui/controls/color_swatch_preview.cpp',
+   'ui/controls/context_menu.cpp',
+-  'ui/controls/context_menu_popup.cpp',
+   'ui/controls/drag_source.cpp',
+   'ui/controls/drop_zone.cpp',
+   'ui/controls/fill_label.cpp',
+@@ -190,7 +206,6 @@ _noctalia_ui_sources = files(
+   'ui/controls/scrollbar.cpp',
+   'ui/controls/segmented.cpp',
+   'ui/controls/select.cpp',
+-  'ui/controls/select_dropdown_popup.cpp',
+   'ui/controls/separator.cpp',
+   'ui/controls/slider.cpp',
+   'ui/controls/spacer.cpp',
+@@ -201,29 +216,52 @@ _noctalia_ui_sources = files(
+   'ui/controls/virtual_list_view.cpp',
+   'ui/drag_drop_controller.cpp',
+   'ui/palette.cpp',
+-  'ui/popup_chrome.cpp',
+   'ui/scroll_into_view.cpp',
+   'ui/split_pane_focus.cpp',
+   'ui/style.cpp',
+   'ui/surface_shadow.cpp',
+   'util/clamp.cpp',
+   'util/string_utils.cpp',
+-  'wayland/popup_surface.cpp',
+-  'wayland/subsurface.cpp',
+   'wayland/surface.cpp',
+   'wayland/text_input_service.cpp',
+   'wayland/toplevel_surface.cpp',
+-  'wayland/wayland_connection.cpp',
+-  'wayland/wayland_seat.cpp',
+ )
+ 
++if _noctalia_ui_windows
++  _noctalia_ui_sources += files(
++    'win32/connection.cpp',
++    'win32/keysyms.cpp',
++    'win32/seat.cpp',
++    'win32/text_input.cpp',
++    'win32/wake_events.cpp',
++    'win32/window.cpp',
++  )
++else
++  _noctalia_ui_sources += files(
++    'core/deferred_call.cpp',
++    'core/files/file_watcher.cpp',
++    'core/inotify/inotify.cpp',
++    'core/process/process_fds.cpp',
++    'ui/controls/context_menu_popup.cpp',
++    'ui/controls/select_dropdown_popup.cpp',
++    'ui/popup_chrome.cpp',
++    'wayland/popup_surface.cpp',
++    'wayland/subsurface.cpp',
++    'wayland/wayland_connection.cpp',
++    'wayland/wayland_seat.cpp',
++  )
++endif
++
+ if get_option('b_sanitize') != 'none'
+   _noctalia_ui_sources += files('core/lsan_suppressions.cpp')
+ endif
+ 
+ # '.' adds both lib/ and its build directory, where the protocol headers above
+ # are generated.
+-_noctalia_ui_inc = include_directories('.')
++_noctalia_ui_inc = [include_directories('.')]
++if _noctalia_ui_windows
++  _noctalia_ui_inc += include_directories('win32/include')
++endif
+ 
+ noctalia_ui_lib = static_library('noctalia-ui',
+   sources: _noctalia_ui_sources + _noctalia_ui_protocol_sources + noctalia_ui_protocol_headers,
+diff --git a/lib/render/core/async_texture_cache.cpp b/lib/render/core/async_texture_cache.cpp
+index ecbe2b7..ba68159 100644
+--- a/lib/render/core/async_texture_cache.cpp
++++ b/lib/render/core/async_texture_cache.cpp
+@@ -16,6 +16,9 @@
+ #include <utility>
+ 
+ namespace {
++#ifndef _WIN32
++  void closeEventFd(int fd) { ::close(fd); }
++#endif
+ 
+   constexpr Logger kLog("async-tex");
+   constexpr std::size_t kMinWorkers = 2;
+@@ -107,7 +110,7 @@ AsyncTextureCache::~AsyncTextureCache() {
+   m_textureManager->cleanup();
+ 
+   if (m_eventFd >= 0) {
+-    ::close(m_eventFd);
++    closeEventFd(m_eventFd);
+     m_eventFd = -1;
+   }
+ }
+diff --git a/lib/render/core/shared_texture_cache.cpp b/lib/render/core/shared_texture_cache.cpp
+index 3be8a6c..1d3a1da 100644
+--- a/lib/render/core/shared_texture_cache.cpp
++++ b/lib/render/core/shared_texture_cache.cpp
+@@ -15,6 +15,9 @@
+ #include <utility>
+ 
+ namespace {
++#ifndef _WIN32
++  void closeEventFd(int fd) { ::close(fd); }
++#endif
+   constexpr Logger kLog("texcache");
+ 
+   // Keeps the first channel of each RGBA pixel, packed tightly.
+@@ -172,7 +175,7 @@ SharedTextureCache::~SharedTextureCache() {
+   }
+ 
+   if (m_eventFd >= 0) {
+-    ::close(m_eventFd);
++    closeEventFd(m_eventFd);
+     m_eventFd = -1;
+   }
+ }
+diff --git a/lib/render/scene/input_area.cpp b/lib/render/scene/input_area.cpp
+index 4417068..8723358 100644
+--- a/lib/render/scene/input_area.cpp
++++ b/lib/render/scene/input_area.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "cursor-shape-v1-client-protocol.h"
+ 
++#include <wayland-client-protocol.h>
+ #include <algorithm>
+ #include <chrono>
+ #include <cmath>
+diff --git a/lib/render/text/system_font.cpp b/lib/render/text/system_font.cpp
+index a850031..70444a2 100644
+--- a/lib/render/text/system_font.cpp
++++ b/lib/render/text/system_font.cpp
+@@ -10,6 +10,11 @@
+ #include <pango/pango.h>
+ #include <system_error>
+ 
++#ifdef _WIN32
++#include "win32/platform.h"
++#include "win32/windows_headers.h"
++#endif
++
+ namespace text {
+ 
+   namespace {
+@@ -84,7 +89,7 @@ namespace text {
+     std::optional<std::string> readSettingsIniFontName(const std::filesystem::path& path) {
+       GKeyFile* keyFile = g_key_file_new();
+       std::optional<std::string> out;
+-      if (g_key_file_load_from_file(keyFile, path.c_str(), G_KEY_FILE_NONE, nullptr) != FALSE) {
++      if (g_key_file_load_from_file(keyFile, path.string().c_str(), G_KEY_FILE_NONE, nullptr) != FALSE) {
+         if (gchar* raw = g_key_file_get_string(keyFile, "Settings", "gtk-font-name", nullptr); raw != nullptr) {
+           std::string value = StringUtils::trim(raw);
+           g_free(raw);
+@@ -166,6 +171,14 @@ namespace text {
+       }
+     }
+     SystemFont out = name.has_value() ? parseFontName(*name) : SystemFont{};
++#ifdef _WIN32
++    // The font of Windows' own messages. Its size is left out, as interface sizes follow the display scale.
++    NONCLIENTMETRICSW metrics{};
++    metrics.cbSize = sizeof(metrics);
++    if (out.family.empty() && SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0) != FALSE) {
++      out.family = win32::utf8(metrics.lfMessageFont.lfFaceName);
++    }
++#endif
+     out.textScalingFactor = readTextScalingFactor();
+     return out;
+   }
+diff --git a/lib/ui/controls/range_slider.cpp b/lib/ui/controls/range_slider.cpp
+index a0918c0..2458c38 100644
+--- a/lib/ui/controls/range_slider.cpp
++++ b/lib/ui/controls/range_slider.cpp
+@@ -11,6 +11,7 @@
+ #include "ui/style.h"
+ #include "util/clamp.h"
+ 
++#include <wayland-client-protocol.h>
+ #include <algorithm>
+ #include <cmath>
+ #include <linux/input-event-codes.h>
+diff --git a/lib/ui/controls/slider.cpp b/lib/ui/controls/slider.cpp
+index 1f787ca..5ffa58f 100644
+--- a/lib/ui/controls/slider.cpp
++++ b/lib/ui/controls/slider.cpp
+@@ -10,6 +10,7 @@
+ #include "ui/style.h"
+ #include "util/clamp.h"
+ 
++#include <wayland-client-protocol.h>
+ #include <algorithm>
+ #include <cmath>
+ #include <linux/input-event-codes.h>
+diff --git a/src/fs/directory_watch.cpp b/src/fs/directory_watch.cpp
+index 9f44bb4..1e93c37 100644
+--- a/src/fs/directory_watch.cpp
++++ b/src/fs/directory_watch.cpp
+@@ -12,7 +12,7 @@ struct luciole::DirectoryWatch::State {
+ std::unique_ptr<luciole::DirectoryWatch> luciole::DirectoryWatch::start(
+     const std::filesystem::path& directory, std::function<void(const std::filesystem::path&)> changed
+ ) {
+-  const GioPtr<GFile> file(g_file_new_for_path(directory.c_str()));
++  const GioPtr<GFile> file(g_file_new_for_path(directory.string().c_str()));
+   GioPtr<GFileMonitor> monitor(g_file_monitor_directory(file.get(), G_FILE_MONITOR_WATCH_MOVES, nullptr, nullptr));
+   if (!monitor) {
+     return nullptr;
+diff --git a/src/fs/xdg_dirs.cpp b/src/fs/xdg_dirs.cpp
+index 66688ce..2e83153 100644
+--- a/src/fs/xdg_dirs.cpp
++++ b/src/fs/xdg_dirs.cpp
+@@ -14,6 +14,12 @@ namespace {
+       }
+       return directory;
+     }
++#ifdef _WIN32
++    // As GLib does. Windows sets no HOME, and one set by a Unix-like shell is ignored so both find the same files.
++    if (const char* local = std::getenv("LOCALAPPDATA"); local != nullptr && *local != '\0') {
++      return local;
++    }
++#endif
+     const char* home = std::getenv("HOME");
+     if (home == nullptr || !std::filesystem::path(home).is_absolute()) {
+       throw std::invalid_argument(std::format("HOME must be an absolute path when {} is unset", variable));
